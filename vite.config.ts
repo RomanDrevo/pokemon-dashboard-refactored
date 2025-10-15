@@ -7,5 +7,12 @@ export default defineConfig({
   server: {
     port: 5173,
     open: true
-  }
+  },
+    test: {
+        environment: 'jsdom',
+        setupFiles: ['./src/__tests__/setup.ts'],
+        restoreMocks: true,
+        clearMocks: true,
+        mockReset: true,
+    },
 });
