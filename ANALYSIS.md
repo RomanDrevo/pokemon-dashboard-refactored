@@ -256,20 +256,27 @@ The grid can be slow because details for thumbnails are fetched serially (×10 R
 
 ## 4. What I'm NOT Fixing (And Why)
 
-### Issues #7
+### Issues #2, #3, #4, #5, #6, #7
 **Why deferring:**
-- Lower immediate user impact compared to P0/P1 items (#2, #1, #3, #4, #5, #6). Users are primarily affected by selection bugs, UI jitter, and slow loading rather than typing issues
-- Requires a coordinated pass across the entire codebase (replacing any, modeling optional fields, adding prop types). It’s more efficient to do once the data layer is stable
-- Should follow higher-priority fixes: after implementing a proper data layer and request cancellation, the types will naturally become simpler and more stable
+- Scope control: The assignment asks to refactor one top-priority issue; I chose #1 (data layer: cache/retry/cancel)
+- Lower immediate impact vs #1: #2–#6 are valuable, but #1 removes the largest source of user-visible jitter and dev pain; #7 (typing) improves safety but doesn’t fix current jitter/races
+- Dependency ordering: #2–#6 become simpler and safer once #1 is in place (centralized data access & cancellation). #7 is best done after the data layer stabilizes
 
 **When to revisit:**
-- Right after the next release, once #1/#3/#4/#5/#6 are completed and stable.
-- If runtime null/undefined issues appear in telemetry or error logs (e.g., missing sprites, unexpected optional fields)
-- Before adding new widgets or large-scale refactors, to ensure safe API usage
+- After next release (once #1 has settled): fix #2 (URL mismatch) and #3/#4 (#3: parallelize or pool details; #4: avoid over-fetching)
+
+- If perf/UX complaints persist: prioritize #3 and #4 sooner.
+
+- During next architecture review: introduce the HTTP wrapper hooks for list/details/species (expand observability for #5) and request cancellation patterns for any new flows (#6). Then schedule TS hardening (#7)
 
 **Risk of deferring:**
-- Latent runtime errors (sprites.front_default === null
-- Reduced developer ergonomics: weaker autocomplete and less safe refactoring
+#2: selection highlight bug & retry target confusion persist.
+
+#3/#4: slower initial paint on weaker networks.
+
+#5/#6: inconsistent error surfaces, occasional race conditions in new code paths (legacy code now mitigated where React Query is used).
+
+#7: occasional runtime edge cases (e.g., missing sprites) might slip past the compiler. 
 
 Note:
 P0/P1 items (#2, #1, #3, #4, #5, #6) are being addressed in this iteration (or covered under the strategic refactor for Issue #1 — moving server state into a dedicated data layer)
@@ -350,11 +357,11 @@ Therefore, only Issue #7 and minor polish tasks remain deferred
 ### Which issue I chose to refactor: Issue #1 — Server state handled inside UI (no cache/retry/cancel)
 
 **Why this one:**
-- Highest impact on UX and stability: removing jitter, duplicate requests, and race conditions noticeably improves perceived speed
+- Highest UX impact: reduces duplicate requests and “late response” overwrites; perceived speed improves on slow networks.
 
-- Foundation for future work: once a proper data layer exists, testing, typing, and feature growth get much easier
+- Enabler: makes future fixes (#2–#7) safer and smaller by centralizing data flow.
 
-- Directly reduces dev pain: centralizes networking logic instead of scattering fetch across components
+- Developer velocity: removes scattered fetch/useEffect logic and standardizes retries/cancel.
 
 **Approach taken:**
 1. Introduced a data layer:
@@ -363,42 +370,45 @@ Therefore, only Issue #7 and minor polish tasks remain deferred
 
 - React Query: QueryClientProvider + usePokemonList / usePokemonDetails with stable cache keys, staleTime/gcTime, retry/backoff, and built-in cancellation
 
-2. As low-risk complements to the main refactor:
+- Wrapped the app in QueryClientProvider
 
-- Fixed the URL mismatch bug (Issue #2): store and compare a canonical pokemon URL (selectedPokemon.url), and use it for onRetry
+2. Queries (no behavior change beyond caching/retry/cancel)
+- usePokemonList(limit=1000, cardCount=10): kept the original behavior (fetch 1000, pick 10, then sequentially fetch each item’s details for thumbnail) — we did not optimize here (issues #3/#4 are deferred)
 
-- Parallelized thumbnail detail fetches (Issue #3) via Promise.all (acceptable at 10 items)
+- usePokemonDetails(url) and usePokemonSpecies(url): independent queries keyed by URL
 
-- Stopped over-fetching (Issue #4): request only what we show (e.g., limit=10&offset=random) instead of limit=1000
+3. App integration
+- Replaced ad-hoc effects/state with query results and errors
+
+- Kept existing component props (loading, error, onRetry, etc.) so PokemonList/PokemonDetails stay untouched
+
+- Refresh triggers query invalidation on the list
+
+- Selected item stored as selectedUrl; details/species are derived by queries
 
 **What changed:**
-- Source of truth for server state moved to the query/cache layer (React Query or useQueryLite) instead of ad-hoc useEffect + fetch
+- Server state moved from components to a centralized query/cache layer.
 
-- Unified error handling and ok-checks via fetchJson; consistent failures and friendlier messages
+- Retries/cancel/dedup come from React Query + fetchJson.
 
-- Automatic cancellation of stale detail requests on rapid selection; no more “late response” overwrites
-
-- Faster initial grid: details for the 10 cards fetched in parallel (Option A for Issue #3)
-
-- Less bandwidth/latency: no limit=1000 for a 10-card UI
-
-- Selection correctness: highlight and Retry now use the same canonical pokemon URL
+- App.tsx no longer manages manual loading/error for data fetching.
 
 **What stayed the same:**
-- Functional surface: two widgets (list + details), same interactions and layout
+- User-facing behavior and UI (two widgets, same interactions).
 
-- Local selection model: simple selectedPokemon state in App (no heavy global store) to keep the code easy to follow
+- Over-fetching (limit=1000), sequential detail fetch, and URL mismatch are not changed here (that’s #2–#4, explicitly deferred).
+
+- Presentational components (PokemonList.tsx, PokemonDetails.tsx) remain unchanged.
 
 ---
 
 ## Summary
 
 **Total issues identified:** 7
-**Addressed in refactoring:** 6 — #1 (main refactor), #2 (bug hotfix), #3 (parallelization), #4 (no over-fetching), #5 (HTTP wrapper/ok-checks), #6 (cancellation)
-**Deferred:** 1 — #7 (typing) + minor UX polish (EN description cleanup, image placeholders)
+**Addressed in refactoring:** 1 — #1 (server state → data layer: cache/retry/cancel)
+**Deferred:** 6 — #2, #3, #4, #5, #6, #7
 
-**Key insight:** Centralizing server state (cache/cancel/retry) removes most user-visible jitter and dev friction; other fixes then become small, safe changes
+**Key insight:** Centralizing server state (with caching, cancellation, retry) removes the root cause of jitter/duplicates and sets the stage for safer, smaller fixes next.
+**Biggest concern:** The selection URL mismatch (#2) and over-fetch/serial loads (#3/#4) still affect UX until we do the next pass.
 
-**Biggest concern:** Without strong typing, rare data shapes may still slip through as runtime edge cases
-
-**Biggest opportunity:** Add lightweight typing for used fields and a couple of UI fallbacks (EN description normalization, sprite placeholders) right after this iteration to lock in quality
+**Biggest opportunity:** Tackle #2, #3, and #4 next — they’re small, high-ROI follow-ups now that the data layer is in place.
