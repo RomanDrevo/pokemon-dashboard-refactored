@@ -1,53 +1,61 @@
-// src/queries/pokemon.ts
-import { useQuery, QueryClient } from '@tanstack/react-query';
-import type {PokemonListResponse, PokemonDetails, PokemonListItem, PokemonSpecies} from '../types/types.ts';
-import {fetchJson} from "../services/fetchJson.ts";
-
-const getIdFromPokemonUrl = (url: string)=> {
-    // e.g. .../pokemon/818/ -> "818"
-    const parts = url.split('/').filter(Boolean);
-    return parts[parts.length - 1];
-}
-const  spriteFromPokemonUrl = (url: string) => {
-    const id = getIdFromPokemonUrl(url);
-    // choose one sprite source; official-artwork looks nicer but heavier
-    // return `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/${id}.png`;
-    return `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/${id}.png`;
-}
-
-export type PokemonListItemWithImage = PokemonListItem & { image: string };
+import { QueryClient, useQuery } from '@tanstack/react-query';
+import { fetchJson } from '../services/fetchJson';
+import type {
+    PokemonListResponse,
+    PokemonListItem,
+    PokemonDetails,
+    PokemonSpecies,
+} from '../types/types.ts';
 
 export const queryClient = new QueryClient({
     defaultOptions: {
         queries: {
-            retry: 2,
-            staleTime: 60_000,
+            retry: 2,                 // basic reliability
+            staleTime: 60_000,        // avoid refetch on focus
             gcTime: 5 * 60_000,
             refetchOnWindowFocus: false,
         },
     },
 });
 
-const qk = {
+export const qk = {
     list: ['pokemon', 'list'] as const,
     details: (url: string) => ['pokemon', 'details', url] as const,
     species: (url: string) => ['pokemon', 'species', url] as const,
 };
 
-// Keep existing functionality: still load 1000 (optimizing to 10 is a separate issue)
-export function usePokemonList(limit = 1000) {
+function pickRandom<T>(arr: T[], n: number): T[] {
+    const used = new Set<number>();
+    const out: T[] = [];
+    while (out.length < n && out.length < arr.length) {
+        const i = Math.floor(Math.random() * arr.length);
+        if (!used.has(i)) {
+            used.add(i);
+            out.push(arr[i]);
+        }
+    }
+    return out;
+}
+
+export type PokemonCardItem = PokemonListItem & { image: string | null };
+
+// Keep existing behavior: limit=1000, then build 10 items with images by fetching details
+export function usePokemonList(limit = 1000, cardCount = 10) {
     return useQuery({
         queryKey: qk.list,
-        queryFn: () =>
-            fetchJson<PokemonListResponse>(`https://pokeapi.co/api/v2/pokemon?limit=${limit}`),
-        // OPTIONAL: enrich items with computed sprite URL to avoid N+1 for thumbnails
-        // If you prefer not to change data shape here, move this mapping into a `utils` and use in the List component.
-        select: (data): { results: PokemonListItemWithImage[] } => ({
-            results: data.results.map((p) => ({
-                ...p,
-                image: spriteFromPokemonUrl(p.url),
-            })),
-        }),
+        queryFn: async () => {
+            const list = await fetchJson<PokemonListResponse>(`https://pokeapi.co/api/v2/pokemon?limit=${limit}`);
+            const randomTen = pickRandom(list.results, cardCount);
+
+
+            const withImages: PokemonCardItem[] = [];
+            for (const p of randomTen) {
+                const d = await fetchJson<PokemonDetails>(p.url);
+                withImages.push({ ...p, image: d.sprites.front_default ?? null });
+            }
+
+            return withImages;
+        },
     });
 }
 
